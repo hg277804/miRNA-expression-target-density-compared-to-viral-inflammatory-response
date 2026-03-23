@@ -1,0 +1,300 @@
+---
+title: "Age Related Response to miRNA target abundance"
+author: "Heidi Douglass"
+date: "4/2/2022"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Import the data sets from GEO
+
+```{r echo=FALSE, warning=FALSE}
+#Install packages for analysis
+if(!require(this.path)) install.packages('this.path', repos = "http://cran.us.r-project.org")
+if(!require(GEOquery)) install.packages("GEOquery", repos = "http://cran.us.r-project.org")
+if(!require(tidyverse)) install.packages("tidyverse", repos = "http://cran.us.r-project.org")
+if(!require(broom)) install.packages('broom', repos = "http://cran.us.r-project.org")
+if(!require(edgeR)) install.packages('edgeR', repos = "http://cran.us.r-project.org")
+if(!require(dplyr)) install.packages("dplyr", repos = "http://cran.us.r-project.org")
+if(!require(tidyr)) install.packages('tidyr', repos = "http://cran.us.r-project.org")
+if(!require(ggplot2)) install.packages('ggplot2', repos = "http://cran.us.r-project.org")
+if(!require(pheatmap)) install.packages('pheatmap', repos = "http://cran.us.r-project.org")
+if(!require(BiocManager)) install.packages("BiocManager", repos = "http://cran.us.r-project.org")
+#BiocManager::install(c("DESeq2", "GEOquery", "canvasXpress", "clinfun", "ggpubr", "factoextra","rnaseqGene"))
+  
+
+#load libraries
+library(this.path)
+library(GEOquery)
+library(DESeq2)
+library(ggpubr) # 0.4.0
+library(tidyverse)
+library(broom)
+library(edgeR)
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(limma)
+library(pheatmap)
+
+# set the working directory to the current directory
+cur_dir = dirname(this.path())
+setwd(cur_dir)
+
+
+# load data sets
+all = getGEO("GSE185260")
+pheno_data = all[["GSE185260_series_matrix.txt.gz"]]@phenoData@data
+
+#Get the counts of genes found by authors
+data_ct = read.delim ("C:/Users/hg277/Desktop/HighThroughPut/Project/DATA/GSE185260_allgene_counts.tsv.gz", header = T, sep = '\t')
+data_ct$gene_biotype = as.factor(data_ct$gene_biotype)
+
+# remove duplicate gene names (all had zero expression counts except "Gm26460")
+out = which(duplicated(data_ct$external_gene_name) == TRUE)
+data_ct = data_ct[-c(out), ]
+
+# set gene names as row names
+rownames(data_ct) = data_ct$external_gene_name
+allgenes = data_ct[ ,c(8,9,10,11,12,13,14,15,16,17,18,19,20,21,22)]
+
+#Separate the miRNA out of results and find list of miRNA gene names
+mirna = data_ct[which(data_ct$gene_biotype == 'miRNA'),]
+mirna = mirna[ ,c(8,9,10,11,12,13,14,15,16,17,18,19,20,21,22)]
+
+# Get clinical data frame for the expression sets for diff exprs. analysis
+allgene_clinical = data.frame(sample = colnames(allgenes),
+                    age = factor(c(rep("old", each = 9), rep("young", each = 6))))
+mirna_clinical = data.frame(sample = colnames(mirna),
+                    age = factor(c(rep("old", each = 9), rep("young", each = 6))))
+                    
+# mirna_out = write.csv( mirna, "mouse_Mirna.csv")
+
+# load gene counts matrix
+old_counts = read.delim("C:/Users/hg277/Desktop/HighThroughPut/Project/DATA/GSM5608912_final_cell_barcodesO.csv.gz", header = T, sep = ',')
+yng_counts = read.delim("C:/Users/hg277/Desktop/HighThroughPut/Project/DATA/GSM5608913_final_cell_barcodesY.csv.gz", header = T, sep = ',')
+
+
+```
+
+## Barcode file expression analysis for BAL samples
+
+```{r}
+# Make gene names the row names for older mice gene counts
+rownames(old_counts) = old_counts$X
+old_counts = old_counts[ , 2:1618] 
+
+# Make gene names the row names for the younger gene counts
+yng_counts = yng_counts[!duplicated(yng_counts[,'X']), ]
+rownames(yng_counts) = yng_counts$X
+yng_counts = yng_counts[ , 2:5662]
+
+
+# Merge the count matrix
+t_count = merge(old_counts, yng_counts, by=0)
+row.names(t_count) = t_count$Row.names
+t_count = t_count[ , 2:7279]
+
+
+# Make clinical data frame for differential analysis
+clinic = data.frame(sample = colnames(old_counts),
+                    age = rep("old", each = length(colnames(old_counts))))
+
+clinic2 = data.frame(sample = colnames(yng_counts),
+                     age = rep("young", each = length(colnames(yng_counts))))
+
+# combine the clinical data for old and young samples
+tot_clinic = rbind(clinic, clinic2)
+
+#set the old value in age as factor level one.
+tot_clinic$age = factor(tot_clinic$age)
+
+
+```
+
+## DeSeq pipeline (BAL)
+
+```{r warning=FALSE}
+## Differential analysis for all genes in y and old bc files
+myCPM1 = cpm(t_count)
+thresh1 = myCPM1 > 0.5
+keep1 = rowSums(thresh1) > 2
+counts.keep1 = t_count[keep1,]
+summary(keep1)
+
+# Merge the read counts and clinical data matrices into a DESeqDataSet object using the DESeq2 package
+design = as.formula(~age)
+
+design1 = model.matrix(design, data = tot_clinic)
+dds1 = DESeqDataSetFromMatrix(countData = counts.keep1, colData = tot_clinic, design = ~age)
+
+dds1 = estimateSizeFactors(dds1)
+dds1 = estimateDispersions(dds1)
+
+# Get statistically significant genes
+dds1 <- nbinomWaldTest(object = dds1, modelMatrix = design1)
+res1 = results(dds1 , alpha=0.05)
+                  
+
+#plot MA with log2 of base mean vals and log2 fold change
+ggpubr::ggmaplot(res1, main = expression("log2 Mean Expression" %->% "log2 Fold Change"),
+   fdr = 0.05, fc = 2, size = 0.6,
+   palette = c("#B31B21", "#1465AC", "grey"),
+   genenames = as.vector(res1$GeneID),
+   legend = "top", top = 30,
+   font.label = c("bold", 10),
+   font.legend = "bold",
+   font.main = "bold",
+   ggtheme = ggplot2::theme_minimal())
+
+
+
+reg_genes = as.data.frame(res1)
+reg_genes$GeneID = row.names(reg_genes)
+topgenes = reg_genes[which(reg_genes$padj <= 0.05),]
+topgenes = topgenes[topgenes$padj != "N/A",]
+topgenes = topgenes[order(topgenes$padj),]
+
+# write.csv(topgenes,"BALtopgenes.csv")
+
+```
+
+
+```{r}
+
+#Plot the differential expression
+plot(x = res1$log2FoldChange, y = -log10(res1$padj),
+     xlab="log2 fold change", ylab="-log10 adj p-val",
+     type="n")
+with(subset(reg_genes, padj< 0.05 ), points(log2FoldChange, -log10(padj), pch=20, col="red"))
+
+title(main = "Significant Differential Gene Expression in SEV Mice")
+```
+
+
+```{r}
+## Differential analysis for all genes in y and old bc files
+myCPM_total = cpm(allgenes)
+thresh_tot = myCPM_total > 0.5
+keeptot = rowSums(thresh_tot ) > 1
+counts.keeptot = allgenes[keeptot,]
+summary(keeptot)
+
+# Merge the read counts and clinical data matrices into a DESeqDataSet object using the DESeq2 package
+design = as.formula(~age)
+
+designtot = model.matrix(design, data = allgene_clinical)
+ddstot = DESeqDataSetFromMatrix(countData = counts.keeptot, colData = allgene_clinical, design = ~age)
+
+ddstot = estimateSizeFactors(ddstot)
+ddstot = estimateDispersions(ddstot)
+
+# Get statistically significant genes
+ddstot <- nbinomWaldTest(object = ddstot, modelMatrix = designtot)
+restot = results(ddstot , alpha=0.05)
+                  
+
+#plot MA with log2 of base mean vals and log2 fold change
+ggpubr::ggmaplot(restot, main = expression("log2 Mean Expression vs log2 Fold Change in SEV infected Mice"),
+   fdr = 0.05, fc = 2, size = 0.6,
+   palette = c("#B31B21", "#1465AC", "black"),
+   genenames = as.vector(restot$GeneID),
+   legend = "top", top = 30,
+   font.label = c("bold", 10),
+   font.legend = "bold",
+   font.main = "bold",
+   ggtheme = ggplot2::theme_minimal())
+
+
+
+reg_genet = as.data.frame(restot)
+reg_genet$GeneID = row.names(reg_genet)
+topgenet = reg_genet[which(reg_genet$padj <= 0.05),]
+topgenet = topgenet[topgenet$padj != "N/A",]
+topgenet = topgenet[order(topgenet$padj),]
+
+#write.csv(topgenet, "totaltopgenes.csv")
+
+#heatmap(topgenet[,topgenet$padj
+
+```
+
+
+```{r}
+#Plot the differential expression
+plot(restot$log2FoldChange, -log10(restot$padj),
+     ylab="log2 fold change", xlab="-log10 adj p-val",
+     type="n")
+with(subset(topgenet, padj< 0.05 ), points(log2FoldChange, -log10(padj), pch=20, col="blue"))
+with(subset(topgenet, padj > 0.05), points(log2FoldChange, -log10(padj), pch = 20, col = "red"))
+title(main = "Significant Differential Gene Expression in SEV Mice")
+
+```
+
+## miRNA ANALYSIS
+
+```{r}
+# Look at differential expression of the mirna from gene counts matrix
+
+myCPM = cpm(mirna)
+thresh = myCPM > 0.5
+keep = rowSums(thresh) >= 3
+counts.keep = mirna[keep,]
+summary(keep)
+
+# Merge the read counts and clinical data matrices into a DESeqDataSet object using the DESeq2 package
+design = as.formula(~age)
+
+design1 = model.matrix(design, data = mirna_clinical)
+dds = DESeqDataSetFromMatrix(countData = counts.keep, colData = mirna_clinical, design = ~age)
+
+dds = estimateSizeFactors(dds)
+dds = estimateDispersions(dds)
+
+# Get statistically significant genes
+dds <- nbinomWaldTest(object = dds, modelMatrix = design1)
+res = results(dds, alpha=0.05)
+
+#plot MA with log2 of base mean vals and log2 fold change
+ggpubr::ggmaplot(res, main = expression("log2 Mean Expression vs log2 Fold Change in Murine miRNA"),
+   fdr = 0.05, fc = 2, size = 0.6,
+   palette = c("#B31B21", "#1465AC", "blue"),
+   genenames = as.vector(res$GeneID),
+   legend = "top", top = 40,
+   font.label = c("bold", 10),
+   font.legend = "bold",
+   font.main = "bold",
+   ggtheme = ggplot2::theme_minimal())
+
+
+
+
+genes = as.data.frame(res)
+genes$GeneID = row.names(genes)
+topgene = genes[which(topgenes$padj <= 0.05),]
+topgene = topgene[topgene$padj != "N/A",]
+topgene= topgene[order(topgene$padj),]
+
+# write.csv(genes, "top_miRNA.csv")
+
+```
+
+
+```{r warning=FALSE}
+
+
+
+```
+
+
+
+```{r warning=FALSE}
+# Looking at enrichment analysis
+
+
+
+```
+
